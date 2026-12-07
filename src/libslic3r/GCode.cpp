@@ -5943,7 +5943,10 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     if (m_config.inward_ramping_seam.value && description == "perimeter" && !is_hole &&
         loop.role() == erExternalPerimeter && !enable_seam_slope && region_perimeters.size() > 1 &&
         paths.front().polyline.points.size() >= 2 && paths.back().polyline.points.size() >= 2) {
-        const double outer_width = m_config.outer_wall_line_width.get_abs_value(nozzle_diameter);
+        const double configured_outer_width = m_config.outer_wall_line_width.get_abs_value(nozzle_diameter);
+        // Arachne may leave the configured width at zero while providing the
+        // actual width on the generated external path.
+        const double outer_width = configured_outer_width > EPSILON ? configured_outer_width : double(paths.front().width);
         const double offset = m_config.inward_ramping_seam_offset.get_abs_value(outer_width);
         const double entry_length = m_config.inward_ramping_seam_entry_length.get_abs_value(outer_width);
         const double exit_length = m_config.inward_ramping_seam_exit_length.get_abs_value(outer_width);
