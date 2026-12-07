@@ -336,18 +336,20 @@ public:
 
     Slope slope_begin;
     Slope slope_end;
+    // XY-only ramps must not inherit scarf joint speed/flow settings.
+    bool apply_scarf_flow_ratio{true};
 
-    ExtrusionPathSloped(const ExtrusionPath& rhs, const Slope& begin, const Slope& end)
-        : ExtrusionPath(rhs), slope_begin(begin), slope_end(end)
+    ExtrusionPathSloped(const ExtrusionPath& rhs, const Slope& begin, const Slope& end, bool apply_scarf_flow_ratio = true)
+        : ExtrusionPath(rhs), slope_begin(begin), slope_end(end), apply_scarf_flow_ratio(apply_scarf_flow_ratio)
     {}
-    ExtrusionPathSloped(ExtrusionPath&& rhs, const Slope& begin, const Slope& end)
-        : ExtrusionPath(std::move(rhs)), slope_begin(begin), slope_end(end)
+    ExtrusionPathSloped(ExtrusionPath&& rhs, const Slope& begin, const Slope& end, bool apply_scarf_flow_ratio = true)
+        : ExtrusionPath(std::move(rhs)), slope_begin(begin), slope_end(end), apply_scarf_flow_ratio(apply_scarf_flow_ratio)
     {}
-    ExtrusionPathSloped(const Polyline3& polyline, const ExtrusionPath& rhs, const Slope& begin, const Slope& end)
-        : ExtrusionPath(polyline, rhs), slope_begin(begin), slope_end(end)
+    ExtrusionPathSloped(const Polyline3& polyline, const ExtrusionPath& rhs, const Slope& begin, const Slope& end, bool apply_scarf_flow_ratio = true)
+        : ExtrusionPath(polyline, rhs), slope_begin(begin), slope_end(end), apply_scarf_flow_ratio(apply_scarf_flow_ratio)
     {}
-    ExtrusionPathSloped(Polyline3&& polyline, const ExtrusionPath& rhs, const Slope& begin, const Slope& end)
-        : ExtrusionPath(std::move(polyline), rhs), slope_begin(begin), slope_end(end)
+    ExtrusionPathSloped(Polyline3&& polyline, const ExtrusionPath& rhs, const Slope& begin, const Slope& end, bool apply_scarf_flow_ratio = true)
+        : ExtrusionPath(std::move(polyline), rhs), slope_begin(begin), slope_end(end), apply_scarf_flow_ratio(apply_scarf_flow_ratio)
     {}
 
     Slope interpolate(const double ratio) const

@@ -30,6 +30,7 @@
 #include <iostream>
 #include <iterator>
 #include <math.h>
+#include <numeric>
 #include <stdlib.h>
 #include <string>
 #include <utility>
@@ -93,6 +94,139 @@ static const float g_min_purge_volume = 100.f;
 static const float g_purge_volume_one_time = 135.f;
 static const int g_max_flush_count = 4;
 static const size_t g_max_label_object = 64;
+
+namespace {
+
+struct InwardRampingPaths
+{
+    std::vector<ExtrusionPathSloped> entry;
+    ExtrusionPaths                   body;
+    std::vector<ExtrusionPathSloped> exit;
+};
+
+static bool split_paths_at_length(const ExtrusionPaths &source, double distance_mm, ExtrusionPaths &prefix, ExtrusionPaths &suffix)
+{
+    prefix.clear();
+    suffix.clear();
+    if (source.empty())
+        return false;
+
+    const double total_length = std::accumulate(source.begin(), source.end(), 0.0,
+        [](double length, const ExtrusionPath &path) { return length + unscale_(path.length()); });
+    if (distance_mm <= 0.) {
+        suffix = source;
+        return true;
+    }
+    if (distance_mm >= total_length - EPSILON)
+        return false;
+
+    double remaining = distance_mm;
+    for (size_t i = 0; i < source.size(); ++i) {
+        const ExtrusionPath &path = source[i];
+        const double path_length = unscale_(path.length());
+        if (remaining >= path_length - EPSILON) {
+            prefix.push_back(path);
+            remaining -= path_length;
+            continue;
+        }
+
+        Polyline3 path_prefix;
+        Polyline3 path_suffix;
+        path.polyline.split_at_length(scale_(remaining), &path_prefix, &path_suffix);
+        if (!path_prefix.empty())
+            prefix.emplace_back(std::move(path_prefix), path);
+        if (!path_suffix.empty())
+            suffix.emplace_back(std::move(path_suffix), path);
+        suffix.insert(suffix.end(), source.begin() + i + 1, source.end());
+        return !prefix.empty() && !suffix.empty();
+    }
+
+    return false;
+}
+
+static bool split_paths_from_end(const ExtrusionPaths &source, double distance_mm, ExtrusionPaths &body, ExtrusionPaths &suffix)
+{
+    body.clear();
+    suffix.clear();
+    if (source.empty())
+        return false;
+
+    const double total_length = std::accumulate(source.begin(), source.end(), 0.0,
+        [](double length, const ExtrusionPath &path) { return length + unscale_(path.length()); });
+    if (distance_mm <= 0.) {
+        body = source;
+        return true;
+    }
+    if (distance_mm >= total_length - EPSILON)
+        return false;
+
+    size_t split_index = source.size();
+    double remaining = distance_mm;
+    while (split_index > 0) {
+        const ExtrusionPath &path = source[split_index - 1];
+        const double path_length = unscale_(path.length());
+        if (remaining >= path_length - EPSILON) {
+            remaining -= path_length;
+            --split_index;
+        } else {
+            break;
+        }
+    }
+
+    body.assign(source.begin(), source.begin() + split_index);
+    if (remaining > EPSILON) {
+        const ExtrusionPath &path = source[split_index - 1];
+        const double path_length = unscale_(path.length());
+        body.pop_back();
+        Polyline3 path_body;
+        Polyline3 path_suffix;
+        path.polyline.split_at_length(scale_(path_length - remaining), &path_body, &path_suffix);
+        if (!path_body.empty())
+            body.emplace_back(std::move(path_body), path);
+        if (!path_suffix.empty())
+            suffix.emplace_back(std::move(path_suffix), path);
+        suffix.insert(suffix.end(), source.begin() + split_index, source.end());
+    } else {
+        suffix.insert(suffix.end(), source.begin() + split_index, source.end());
+    }
+    return !body.empty() && !suffix.empty();
+}
+
+static Polyline3 subdivide_polyline(const Polyline3 &polyline, double max_segment_length)
+{
+    if (polyline.size() < 2 || max_segment_length <= EPSILON)
+        return polyline;
+
+    Polyline3 result;
+    result.points.emplace_back(polyline.points.front());
+    for (const Line3 &line : polyline.lines()) {
+        const double line_length = unscale_(line.length());
+        const size_t segment_count = std::max<size_t>(1, size_t(std::ceil(line_length / max_segment_length)));
+        for (size_t i = 1; i <= segment_count; ++i) {
+            const Point3 point = lerp(line.a, line.b, double(i) / double(segment_count));
+            if (result.points.back() != point)
+                result.points.emplace_back(point);
+        }
+    }
+    return result;
+}
+
+static bool inward_point(const Point3 &first, const Point3 &second, bool counter_clockwise, double offset_mm, Point3 &result)
+{
+    const Vec2d direction = (second.to_point() - first.to_point()).cast<double>();
+    const double length = direction.norm();
+    if (length <= EPSILON || offset_mm <= EPSILON)
+        return false;
+
+    const Vec2d normal = counter_clockwise ? Vec2d(-direction.y(), direction.x()) / length
+                                           : Vec2d(direction.y(), -direction.x()) / length;
+    result = Point3(double(first.x()) + scale_(offset_mm * normal.x()),
+                    double(first.y()) + scale_(offset_mm * normal.y()),
+                    first.z());
+    return true;
+}
+
+} // namespace
 
 static bool is_bambu_x2d_printer(const FullPrintConfig &config)
 {
@@ -5804,6 +5938,99 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     loop.clip_end(clip_length, &paths);
     if (paths.empty()) return "";
 
+    InwardRampingPaths inward_ramping_paths;
+    bool use_inward_ramping_seam = false;
+    if (m_config.inward_ramping_seam.value && description == "perimeter" && !is_hole &&
+        loop.role() == erExternalPerimeter && !enable_seam_slope && region_perimeters.size() > 1 &&
+        paths.front().polyline.points.size() >= 2 && paths.back().polyline.points.size() >= 2) {
+        const double outer_width = m_config.outer_wall_line_width.get_abs_value(nozzle_diameter);
+        const double offset = m_config.inward_ramping_seam_offset.get_abs_value(outer_width);
+        const double entry_length = m_config.inward_ramping_seam_entry_length.get_abs_value(outer_width);
+        const double exit_length = m_config.inward_ramping_seam_exit_length.get_abs_value(outer_width);
+        const double min_wall_thickness = m_config.inward_ramping_seam_min_wall_thickness.get_abs_value(outer_width);
+        const int transition_steps = std::max(1, m_config.inward_ramping_seam_steps.value);
+
+        Point3 entry_inward;
+        Point3 exit_inward;
+        const bool have_inward_points = outer_width > EPSILON && offset > EPSILON && entry_length > EPSILON && exit_length > EPSILON &&
+            inward_point(paths.front().polyline.points[0], paths.front().polyline.points[1], loop.is_counter_clockwise(), offset, entry_inward) &&
+            inward_point(paths.back().polyline.points[paths.back().polyline.points.size() - 2], paths.back().polyline.points.back(),
+                         loop.is_counter_clockwise(), offset, exit_inward);
+
+        const auto has_local_wall = [&region_perimeters, min_wall_thickness](const Point &point) {
+            int touching_perimeters = 0;
+            for (const ExtrusionEntity *entity : region_perimeters) {
+                const Polyline polyline = entity->as_polyline();
+                if (polyline.empty())
+                    continue;
+                AABBTreeLines::LinesDistancer<Line> distancer{polyline.lines()};
+                if (!distancer.all_lines_in_radius(point, scale_(min_wall_thickness)).empty() && ++touching_perimeters >= 2)
+                    return true;
+            }
+            return false;
+        };
+
+        if (have_inward_points && min_wall_thickness > EPSILON && has_local_wall(entry_inward.to_point()) && has_local_wall(exit_inward.to_point())) {
+            ExtrusionPaths entry_source;
+            ExtrusionPaths remaining_source;
+            ExtrusionPaths body_source;
+            ExtrusionPaths exit_source;
+            if (split_paths_at_length(paths, entry_length, entry_source, remaining_source) &&
+                split_paths_from_end(remaining_source, exit_length, body_source, exit_source)) {
+                const ExtrusionPath &entry_template = entry_source.front();
+                inward_ramping_paths.entry.emplace_back(
+                    Polyline3(Points3{entry_inward, entry_template.polyline.points.front()}),
+                    entry_template,
+                    ExtrusionPathSloped::Slope{1., 0.},
+                    ExtrusionPathSloped::Slope{1., 0.},
+                    false);
+
+                const double entry_segment_length = entry_length / double(transition_steps);
+                double entry_consumed = 0.;
+                for (const ExtrusionPath &path : entry_source) {
+                    const double path_length = unscale_(path.length());
+                    const double start_ratio = entry_consumed / entry_length;
+                    entry_consumed += path_length;
+                    const double end_ratio = std::min(1., entry_consumed / entry_length);
+                    inward_ramping_paths.entry.emplace_back(
+                        subdivide_polyline(path.polyline, entry_segment_length),
+                        path,
+                        ExtrusionPathSloped::Slope{1., start_ratio},
+                        ExtrusionPathSloped::Slope{1., end_ratio},
+                        false);
+                }
+
+                const double exit_segment_length = exit_length / double(transition_steps);
+                double exit_consumed = 0.;
+                for (const ExtrusionPath &path : exit_source) {
+                    const double path_length = unscale_(path.length());
+                    const double start_ratio = std::max(0., 1. - exit_consumed / exit_length);
+                    exit_consumed += path_length;
+                    const double end_ratio = std::max(0., 1. - exit_consumed / exit_length);
+                    inward_ramping_paths.exit.emplace_back(
+                        subdivide_polyline(path.polyline, exit_segment_length),
+                        path,
+                        ExtrusionPathSloped::Slope{1., start_ratio},
+                        ExtrusionPathSloped::Slope{1., end_ratio},
+                        false);
+                }
+
+                const ExtrusionPath &exit_template = exit_source.back();
+                inward_ramping_paths.exit.emplace_back(
+                    Polyline3(Points3{exit_template.polyline.points.back(), exit_inward}),
+                    exit_template,
+                    ExtrusionPathSloped::Slope{1., 0.},
+                    ExtrusionPathSloped::Slope{1., 0.},
+                    false);
+                inward_ramping_paths.body = std::move(body_source);
+                use_inward_ramping_seam = !inward_ramping_paths.entry.empty() && !inward_ramping_paths.body.empty() && !inward_ramping_paths.exit.empty();
+            }
+        }
+    }
+
+    if (use_inward_ramping_seam)
+        paths = inward_ramping_paths.body;
+
     // SoftFever: check loop lenght for small perimeter. 
     double small_peri_speed = -1;
     if (speed == -1 && loop.length() <= SMALL_PERIMETER_LENGTH(m_config.small_perimeter_threshold.value)) {
@@ -5821,7 +6048,7 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     // If region perimeters size not greater than or equal to 2, then skip the wipe inside move as we will extrude in mid air
     // as no neighbouring perimeter exists. If an internal perimeter exists, we should find 2 perimeters touching the de-retraction point
     // 1 - the currently printed external perimeter and 2 - the neighbouring internal perimeter.
-    if (m_config.wipe_before_external_loop.value && !paths.empty() && paths.front().size() > 1 && paths.back().size() > 1 && paths.front().role() == erExternalPerimeter && region_perimeters.size() > 1) {
+    if (!use_inward_ramping_seam && m_config.wipe_before_external_loop.value && !paths.empty() && paths.front().size() > 1 && paths.back().size() > 1 && paths.front().role() == erExternalPerimeter && region_perimeters.size() > 1) {
         const bool is_full_loop_ccw = loop.polygon().is_counter_clockwise();
         bool is_hole_loop = (loop.loop_role() & ExtrusionLoopRole::elrHole) != 0;
         const double nozzle_diam = nozzle_diameter;
@@ -5915,13 +6142,24 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     // Orca: end of multipath average mm3_per_mm value calculation
     
     if (!enable_seam_slope) {
-        for (ExtrusionPaths::iterator path = paths.begin(); path != paths.end(); ++path) {
-            gcode += this->_extrude(*path, description, speed_for_path(*path));
+        const auto extrude_ramping_path = [this, &gcode, &description, &speed_for_path](const ExtrusionPath &path) {
+            gcode += this->_extrude(path, description, speed_for_path(path));
             // Orca: Adaptive PA - dont adapt PA after the first multipath extrusion is completed
             // as we have already set the PA value to the average flow over the totality of the path
-            // in the first extrude move
-            // TODO: testing is needed with slope seams and adaptive PA.
+            // in the first extrude move.
             m_multi_flow_segment_path_pa_set = true;
+        };
+
+        if (use_inward_ramping_seam) {
+            for (const ExtrusionPathSloped &path : inward_ramping_paths.entry)
+                extrude_ramping_path(path);
+            for (const ExtrusionPath &path : inward_ramping_paths.body)
+                extrude_ramping_path(path);
+            for (const ExtrusionPathSloped &path : inward_ramping_paths.exit)
+                extrude_ramping_path(path);
+        } else {
+            for (const ExtrusionPath &path : paths)
+                extrude_ramping_path(path);
         }
     } else {
         // Create seam slope
@@ -5976,7 +6214,7 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     }
 
     // BBS
-    if (m_wipe.enable && FILAMENT_CONFIG(wipe)) {
+    if (!use_inward_ramping_seam && m_wipe.enable && FILAMENT_CONFIG(wipe)) {
         m_wipe.path = Polyline();
         for (ExtrusionPath &path : paths) {
             //BBS: Don't need to save duplicated point into wipe path
@@ -5991,7 +6229,7 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     }
 
     // make a little move inwards before leaving loop
-    if (m_config.wipe_on_loops.value && paths.back().role() == erExternalPerimeter && m_layer != NULL && m_config.wall_loops.value > 1 && paths.front().size() >= 2 && paths.back().polyline.points.size() >= 3) {
+    if (!use_inward_ramping_seam && m_config.wipe_on_loops.value && paths.back().role() == erExternalPerimeter && m_layer != NULL && m_config.wall_loops.value > 1 && paths.front().size() >= 2 && paths.back().polyline.points.size() >= 3) {
         // detect angle between last and first segment
         // the side depends on the original winding order of the polygon (inwards for contours, outwards for holes)
         //FIXME improve the algorithm in case the loop is tiny.
@@ -6478,7 +6716,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         _mm3_per_mm *= m_config.internal_bridge_flow;
     } else if (path.role() == erBrim) {
         _mm3_per_mm *= m_config.brim_flow_ratio;
-    } else if (sloped) {
+    } else if (sloped != nullptr && sloped->apply_scarf_flow_ratio) {
         _mm3_per_mm *= m_config.scarf_joint_flow_ratio;
     }
 
@@ -6516,12 +6754,12 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     if (speed == -1) {
         if (path.role() == erPerimeter) {
             speed = m_config.get_abs_value("inner_wall_speed");
-            if (sloped) {
+            if (sloped != nullptr && sloped->apply_scarf_flow_ratio) {
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(m_config.get_abs_value("inner_wall_speed")));
             }
         } else if (path.role() == erExternalPerimeter) {
             speed = m_config.get_abs_value("outer_wall_speed");
-            if (sloped) {
+            if (sloped != nullptr && sloped->apply_scarf_flow_ratio) {
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(m_config.get_abs_value("outer_wall_speed")));
             }
         } 
@@ -6664,7 +6902,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
             if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0) {
                 ref_speed = std::min(ref_speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
             }
-            if (sloped) {
+            if (sloped != nullptr && sloped->apply_scarf_flow_ratio) {
                 ref_speed = std::min(ref_speed, m_config.scarf_joint_speed.get_abs_value(ref_speed));
             }
             

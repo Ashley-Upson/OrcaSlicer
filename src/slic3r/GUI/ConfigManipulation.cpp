@@ -984,6 +984,14 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, co
     toggle_line("scarf_angle_threshold", has_seam_slope && config->opt_bool("seam_slope_conditional"));
     toggle_line("scarf_overhang_threshold", has_seam_slope && config->opt_bool("seam_slope_conditional"));
 
+    bool has_inward_ramping_seam = !has_spiral_vase && config->opt_bool("inward_ramping_seam");
+    toggle_field("inward_ramping_seam", !has_spiral_vase);
+    toggle_line("inward_ramping_seam_offset", has_inward_ramping_seam);
+    toggle_line("inward_ramping_seam_entry_length", has_inward_ramping_seam);
+    toggle_line("inward_ramping_seam_exit_length", has_inward_ramping_seam);
+    toggle_line("inward_ramping_seam_steps", has_inward_ramping_seam);
+    toggle_line("inward_ramping_seam_min_wall_thickness", has_inward_ramping_seam);
+
     bool use_beam_interlocking = config->opt_bool("interlocking_beam");
     toggle_line("mmu_segmented_region_interlocking_depth", !use_beam_interlocking);
     toggle_line("interlocking_beam_width", use_beam_interlocking);

@@ -1240,6 +1240,14 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatOrPercent,       scarf_joint_speed))
     ((ConfigOptionFloat,                scarf_joint_flow_ratio))
     ((ConfigOptionPercent,              scarf_overhang_threshold))
+
+    // Experimental XY seam ramping. These settings affect G-code generation only.
+    ((ConfigOptionBool,                 inward_ramping_seam))
+    ((ConfigOptionFloatOrPercent,       inward_ramping_seam_offset))
+    ((ConfigOptionFloatOrPercent,       inward_ramping_seam_entry_length))
+    ((ConfigOptionFloatOrPercent,       inward_ramping_seam_exit_length))
+    ((ConfigOptionInt,                  inward_ramping_seam_steps))
+    ((ConfigOptionFloatOrPercent,       inward_ramping_seam_min_wall_thickness))
     
     // Orca: Z Anti-Aliasing (aka Z Contouring)
     ((ConfigOptionBool, zaa_enabled))

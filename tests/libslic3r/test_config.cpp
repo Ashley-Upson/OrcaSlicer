@@ -217,6 +217,23 @@ SCENARIO("Config accessor functions perform as expected.", "[Config]") {
     }
 }
 
+TEST_CASE("Inward ramping seam defaults preserve the existing seam behavior", "[Config][Seam]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+
+    CHECK(config.opt<ConfigOptionBool>("inward_ramping_seam")->value == false);
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_offset")->value == 50.);
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_offset")->percent);
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_entry_length")->value == 2.);
+    CHECK_FALSE(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_entry_length")->percent);
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_exit_length")->value == 2.);
+    CHECK(config.opt<ConfigOptionInt>("inward_ramping_seam_steps")->value == 10);
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_min_wall_thickness")->value == 200.);
+
+    config.set_deserialize_strict("inward_ramping_seam_offset", "100%");
+    CHECK(config.opt<ConfigOptionFloatOrPercent>("inward_ramping_seam_offset")->get_abs_value(0.4) == Catch::Approx(0.4));
+}
+
 SCENARIO("Config ini load/save interface", "[Config]") {
     WHEN("new_from_ini is called") {
 		Slic3r::DynamicPrintConfig config;

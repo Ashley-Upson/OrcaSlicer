@@ -176,7 +176,13 @@ bool Layer::is_perimeter_compatible(const PrintRegion& a, const PrintRegion& b)
         && config.seam_slope_entire_loop  == other_config.seam_slope_entire_loop
         && config.seam_slope_min_length   == other_config.seam_slope_min_length
         && config.seam_slope_steps        == other_config.seam_slope_steps
-        && config.seam_slope_inner_walls  == other_config.seam_slope_inner_walls;
+        && config.seam_slope_inner_walls  == other_config.seam_slope_inner_walls
+        && config.inward_ramping_seam     == other_config.inward_ramping_seam
+        && config.inward_ramping_seam_offset == other_config.inward_ramping_seam_offset
+        && config.inward_ramping_seam_entry_length == other_config.inward_ramping_seam_entry_length
+        && config.inward_ramping_seam_exit_length == other_config.inward_ramping_seam_exit_length
+        && config.inward_ramping_seam_steps == other_config.inward_ramping_seam_steps
+        && config.inward_ramping_seam_min_wall_thickness == other_config.inward_ramping_seam_min_wall_thickness;
 }
 
 // Here the perimeters are created cummulatively for all layer regions sharing the same parameters influencing the perimeters.

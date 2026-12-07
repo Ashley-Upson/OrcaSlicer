@@ -5567,6 +5567,63 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(40));
 
+    def = this->add("inward_ramping_seam", coBool);
+    def->label = L("Inward ramping seam (experimental)");
+    def->category = L("Quality");
+    def->tooltip = L("Move the start and end of outer wall extrusion inside the wall while linearly ramping the extrusion flow. "
+                     "The existing seam behavior is used when the local wall is too thin or the geometry is unsupported.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("inward_ramping_seam_offset", coFloatOrPercent);
+    def->label = L("Inward seam offset");
+    def->category = L("Quality");
+    def->tooltip = L("Distance to move the seam start and end into the model wall. The percentage is relative to the outer wall extrusion width.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "outer_wall_line_width";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(50, true));
+
+    def = this->add("inward_ramping_seam_entry_length", coFloatOrPercent);
+    def->label = L("Inward seam entry length");
+    def->category = L("Quality");
+    def->tooltip = L("Length of the linear flow ramp as the nozzle returns to the outer wall.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "outer_wall_line_width";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(2, false));
+
+    def = this->add("inward_ramping_seam_exit_length", coFloatOrPercent);
+    def->label = L("Inward seam exit length");
+    def->category = L("Quality");
+    def->tooltip = L("Length of the linear flow ramp as the nozzle leaves the outer wall and moves into the model.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "outer_wall_line_width";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(2, false));
+
+    def = this->add("inward_ramping_seam_steps", coInt);
+    def->label = L("Inward seam transition steps");
+    def->category = L("Quality");
+    def->tooltip = L("Number of linear segments used to represent each inward seam flow ramp.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(10));
+
+    def = this->add("inward_ramping_seam_min_wall_thickness", coFloatOrPercent);
+    def->label = L("Minimum wall thickness for inward seam");
+    def->category = L("Quality");
+    def->tooltip = L("Minimum local wall thickness required before an inward ramp is used. The percentage is relative to the outer wall extrusion width.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "outer_wall_line_width";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(200, true));
+
     def = this->add("scarf_joint_speed", coFloatOrPercent);
     def->label = L("Scarf joint speed");
     def->category = L("Quality");
