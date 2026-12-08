@@ -222,7 +222,7 @@ static bool inward_point(const Point3 &first, const Point3 &second, bool counter
                                            : Vec2d(direction.y(), -direction.x()) / length;
     result = Point3(double(first.x()) + scale_(offset_mm * normal.x()),
                     double(first.y()) + scale_(offset_mm * normal.y()),
-                    first.z());
+                    double(first.z()));
     return true;
 }
 
