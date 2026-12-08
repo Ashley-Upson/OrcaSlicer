@@ -226,6 +226,62 @@ static bool inward_point(const Point3 &first, const Point3 &second, bool counter
     return true;
 }
 
+static Polyline3 ramp_inward_polyline(const Polyline3 &source, bool counter_clockwise, double offset_mm,
+                                      double offset_ratio_begin, double offset_ratio_end)
+{
+    if (source.size() < 2 || offset_mm <= EPSILON)
+        return source;
+
+    std::vector<double> cumulative_lengths(source.size(), 0.);
+    for (size_t i = 1; i < source.size(); ++i)
+        cumulative_lengths[i] = cumulative_lengths[i - 1] + unscale_((source.points[i].to_point() - source.points[i - 1].to_point()).cast<double>().norm());
+    const double total_length = cumulative_lengths.back();
+    if (total_length <= EPSILON)
+        return source;
+
+    const auto point_normal = [counter_clockwise](const Point3 &point, const Point3 &previous, const Point3 &next) {
+        Vec2d direction;
+        if (point == previous)
+            direction = (next.to_point() - point.to_point()).cast<double>();
+        else if (point == next)
+            direction = (point.to_point() - previous.to_point()).cast<double>();
+        else {
+            const Vec2d previous_direction = (point.to_point() - previous.to_point()).cast<double>();
+            const Vec2d next_direction = (next.to_point() - point.to_point()).cast<double>();
+            const double previous_length = previous_direction.norm();
+            const double next_length = next_direction.norm();
+            if (previous_length > EPSILON && next_length > EPSILON)
+                direction = previous_direction / previous_length + next_direction / next_length;
+            else
+                direction = next_length > EPSILON ? next_direction : previous_direction;
+        }
+
+        const double length = direction.norm();
+        if (length <= EPSILON)
+            return Vec2d(0., 0.);
+        direction /= length;
+        return counter_clockwise ? Vec2d(-direction.y(), direction.x()) : Vec2d(direction.y(), -direction.x());
+    };
+
+    Polyline3 result;
+    result.points.reserve(source.points.size());
+    for (size_t i = 0; i < source.points.size(); ++i) {
+        const Point3 &point = source.points[i];
+        const Point3 &previous = i > 0 ? source.points[i - 1] : point;
+        const Point3 &next = i + 1 < source.points.size() ? source.points[i + 1] : point;
+        const Vec2d normal = point_normal(point, previous, next);
+        const double progress = cumulative_lengths[i] / total_length;
+        const double offset_ratio = lerp(offset_ratio_begin, offset_ratio_end, progress);
+        const Point3 ramped_point(
+            double(point.x()) + scale_(offset_mm * offset_ratio * normal.x()),
+            double(point.y()) + scale_(offset_mm * offset_ratio * normal.y()),
+            double(point.z()));
+        if (result.points.empty() || result.points.back() != ramped_point)
+            result.points.emplace_back(ramped_point);
+    }
+    return result;
+}
+
 } // namespace
 
 static bool is_bambu_x2d_printer(const FullPrintConfig &config)
@@ -5980,14 +6036,10 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
             ExtrusionPaths exit_source;
             if (split_paths_at_length(paths, entry_length, entry_source, remaining_source) &&
                 split_paths_from_end(remaining_source, exit_length, body_source, exit_source)) {
-                const ExtrusionPath &entry_template = entry_source.front();
-                inward_ramping_paths.entry.emplace_back(
-                    Polyline3(Points3{entry_inward, entry_template.polyline.points.front()}),
-                    entry_template,
-                    ExtrusionPathSloped::Slope{1., 0.},
-                    ExtrusionPathSloped::Slope{1., 0.},
-                    false);
-
+                // The two transition endpoints meet inside the wall. Keep the line width
+                // unchanged so the bead still reaches the visible perimeter, while each
+                // endpoint contributes half the nominal volume at the overlap.
+                constexpr double seam_overlap_extrusion_ratio = 0.5;
                 const double entry_segment_length = entry_length / double(transition_steps);
                 double entry_consumed = 0.;
                 for (const ExtrusionPath &path : entry_source) {
@@ -5995,11 +6047,14 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
                     const double start_ratio = entry_consumed / entry_length;
                     entry_consumed += path_length;
                     const double end_ratio = std::min(1., entry_consumed / entry_length);
+                    const Polyline3 ramped_polyline = ramp_inward_polyline(
+                        subdivide_polyline(path.polyline, entry_segment_length), loop.is_counter_clockwise(), offset,
+                        1. - start_ratio, 1. - end_ratio);
                     inward_ramping_paths.entry.emplace_back(
-                        subdivide_polyline(path.polyline, entry_segment_length),
+                        ramped_polyline,
                         path,
-                        ExtrusionPathSloped::Slope{1., start_ratio},
-                        ExtrusionPathSloped::Slope{1., end_ratio},
+                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., start_ratio)},
+                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., end_ratio)},
                         false);
                 }
 
@@ -6010,21 +6065,17 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
                     const double start_ratio = std::max(0., 1. - exit_consumed / exit_length);
                     exit_consumed += path_length;
                     const double end_ratio = std::max(0., 1. - exit_consumed / exit_length);
+                    const double offset_start_ratio = 1. - start_ratio;
+                    const double offset_end_ratio = 1. - end_ratio;
                     inward_ramping_paths.exit.emplace_back(
-                        subdivide_polyline(path.polyline, exit_segment_length),
+                        ramp_inward_polyline(
+                            subdivide_polyline(path.polyline, exit_segment_length), loop.is_counter_clockwise(), offset,
+                            offset_start_ratio, offset_end_ratio),
                         path,
-                        ExtrusionPathSloped::Slope{1., start_ratio},
-                        ExtrusionPathSloped::Slope{1., end_ratio},
+                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., start_ratio)},
+                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., end_ratio)},
                         false);
                 }
-
-                const ExtrusionPath &exit_template = exit_source.back();
-                inward_ramping_paths.exit.emplace_back(
-                    Polyline3(Points3{exit_template.polyline.points.back(), exit_inward}),
-                    exit_template,
-                    ExtrusionPathSloped::Slope{1., 0.},
-                    ExtrusionPathSloped::Slope{1., 0.},
-                    false);
                 inward_ramping_paths.body = std::move(body_source);
                 use_inward_ramping_seam = !inward_ramping_paths.entry.empty() && !inward_ramping_paths.body.empty() && !inward_ramping_paths.exit.empty();
             }
