@@ -6012,9 +6012,10 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
         Point3 entry_inward;
         Point3 exit_inward;
         const bool have_inward_points = outer_width > EPSILON && offset > EPSILON && entry_length > EPSILON && exit_length > EPSILON &&
-            inward_point(paths.front().polyline.points[0], paths.front().polyline.points[1], loop.is_counter_clockwise(), offset, entry_inward) &&
+            clip_length <= EPSILON &&
             inward_point(paths.back().polyline.points[paths.back().polyline.points.size() - 2], paths.back().polyline.points.back(),
-                         loop.is_counter_clockwise(), offset, exit_inward);
+                         loop.is_counter_clockwise(), offset, entry_inward) &&
+            inward_point(paths.front().polyline.points[0], paths.front().polyline.points[1], loop.is_counter_clockwise(), offset, exit_inward);
 
         const auto has_local_wall = [&region_perimeters, min_wall_thickness](const Point &point) {
             int touching_perimeters = 0;
@@ -6030,15 +6031,17 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
         };
 
         if (have_inward_points && min_wall_thickness > EPSILON && has_local_wall(entry_inward.to_point()) && has_local_wall(exit_inward.to_point())) {
+            // `paths` starts and ends at the selected seam. The entry ramp uses
+            // the suffix before that seam; the exit ramp uses the prefix after it.
+            ExtrusionPaths before_entry;
             ExtrusionPaths entry_source;
-            ExtrusionPaths remaining_source;
-            ExtrusionPaths body_source;
             ExtrusionPaths exit_source;
-            if (split_paths_at_length(paths, entry_length, entry_source, remaining_source) &&
-                split_paths_from_end(remaining_source, exit_length, body_source, exit_source)) {
-                // The two transition endpoints meet inside the wall. Keep the line width
-                // unchanged so the bead still reaches the visible perimeter, while each
-                // endpoint contributes half the nominal volume at the overlap.
+            ExtrusionPaths after_exit;
+            if (split_paths_from_end(paths, entry_length, before_entry, entry_source) &&
+                split_paths_at_length(paths, exit_length, exit_source, after_exit)) {
+                // Keep the complete original loop as the normal body. The transition
+                // paths are intentionally added on either side of that loop so the
+                // visible seam remains at the original, full-width/full-flow position.
                 constexpr double seam_overlap_extrusion_ratio = 0.5;
                 const double entry_segment_length = entry_length / double(transition_steps);
                 double entry_consumed = 0.;
@@ -6062,21 +6065,19 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
                 double exit_consumed = 0.;
                 for (const ExtrusionPath &path : exit_source) {
                     const double path_length = unscale_(path.length());
-                    const double start_ratio = std::max(0., 1. - exit_consumed / exit_length);
+                    const double start_ratio = std::min(1., exit_consumed / exit_length);
                     exit_consumed += path_length;
-                    const double end_ratio = std::max(0., 1. - exit_consumed / exit_length);
-                    const double offset_start_ratio = 1. - start_ratio;
-                    const double offset_end_ratio = 1. - end_ratio;
+                    const double end_ratio = std::min(1., exit_consumed / exit_length);
                     inward_ramping_paths.exit.emplace_back(
                         ramp_inward_polyline(
                             subdivide_polyline(path.polyline, exit_segment_length), loop.is_counter_clockwise(), offset,
-                            offset_start_ratio, offset_end_ratio),
+                            start_ratio, end_ratio),
                         path,
-                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., start_ratio)},
-                        ExtrusionPathSloped::Slope{1., lerp(seam_overlap_extrusion_ratio, 1., end_ratio)},
+                        ExtrusionPathSloped::Slope{1., lerp(1., seam_overlap_extrusion_ratio, start_ratio)},
+                        ExtrusionPathSloped::Slope{1., lerp(1., seam_overlap_extrusion_ratio, end_ratio)},
                         false);
                 }
-                inward_ramping_paths.body = std::move(body_source);
+                inward_ramping_paths.body = paths;
                 use_inward_ramping_seam = !inward_ramping_paths.entry.empty() && !inward_ramping_paths.body.empty() && !inward_ramping_paths.exit.empty();
             }
         }
