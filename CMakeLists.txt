@@ -118,6 +118,7 @@ else()
 endif()
 
 option(SLIC3R_STATIC            "Compile OrcaSlicer with static libraries (Boost, TBB)" ${SLIC3R_STATIC_INITIAL})
+option(SLIC3R_USE_SYSTEM_FREETYPE "Use the system shared FreeType library on Linux to keep GTK/Pango/Cairo and OrcaSlicer on one FreeType implementation" ON)
 option(SLIC3R_GUI               "Compile OrcaSlicer with GUI components (OpenGL, wxWidgets)" 1)
 option(SLIC3R_FHS               "Assume OrcaSlicer is to be installed in a FHS directory structure" 0)
 option(SLIC3R_PROFILE           "Compile OrcaSlicer with an invasive Shiny profiler" 0)
@@ -632,6 +633,26 @@ find_package(TBB REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(CURL REQUIRED)
 find_package(Freetype REQUIRED)
+
+# GTK/Pango/Cairo use the system FreeType library at runtime. Linking a
+# second static FreeType into the OrcaSlicer executable can make font faces
+# cross library boundaries and crash while GTK measures text. Prefer the
+# system shared library on Linux; retain the configured FreeType library as a
+# fallback for non-standard build environments and for other platforms.
+set(ORCA_FREETYPE_LIBRARIES ${FREETYPE_LIBRARIES})
+if (UNIX AND NOT APPLE AND SLIC3R_USE_SYSTEM_FREETYPE)
+    find_library(ORCA_SYSTEM_FREETYPE_LIBRARY
+        NAMES freetype
+        PATHS /usr/lib /usr/lib64 /lib /lib64 /usr/local/lib
+        PATH_SUFFIXES x86_64-linux-gnu aarch64-linux-gnu arm-linux-gnueabihf
+        NO_DEFAULT_PATH)
+    if (ORCA_SYSTEM_FREETYPE_LIBRARY)
+        message(STATUS "Using system shared FreeType: ${ORCA_SYSTEM_FREETYPE_LIBRARY}")
+        set(ORCA_FREETYPE_LIBRARIES "${ORCA_SYSTEM_FREETYPE_LIBRARY}")
+    else()
+        message(WARNING "System shared FreeType was not found; using the configured FreeType library.")
+    endif()
+endif()
 
 
 add_library(libcurl INTERFACE)
